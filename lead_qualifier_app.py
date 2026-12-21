@@ -221,6 +221,19 @@ def ground_facts(facts, buyer_text):
 PRICE_ONLY = re.compile(r"^\W*((hi|hello|hey|sir|ji|bhai|dear)\W*){0,3}(price|rate|cost|kitne ka|kya rate|rate kya|कीमत|रेट|daam)\W*(\w+\W*){0,3}$", re.I)
 
 
+# Clear "not a buyer" phrases. Checked by code, so the result doesn't change from one AI run to the next.
+CLEAR_FAKE = [
+    (re.compile(r"\b(i am|i'm|im)\s+(a\s+)?student\b|\bcollege project\b|\bschool project\b|\bproject (on|about|report)\b|\bthesis\b|\bassignment\b", re.I), "student or project research, not a buyer"),
+    (re.compile(r"\bfree samples?\b|\bsample free\b|\bfree me\b|मुफ्त", re.I), "asked for free samples"),
+    (re.compile(r"\bjust (checking|asking|curious)\b|\bonly for information\b|\bfor (my )?information only\b|\bmarket survey\b", re.I), "only collecting information"),
+    (re.compile(r"\b(we are|i am|i'm) (also )?(a )?(manufacturer|supplier|dealer) of (the )?same\b|\bcompetitor\b", re.I), "looks like a competitor checking rates"),
+]
+
+
+def clear_fake_signs(text):
+    return [label for rx, label in CLEAR_FAKE if rx.search(text or "")]
+
+
 def decide(facts, rules):
     """Hot / Warm / Cold with a one-line reason. Unsure means Warm, never Cold."""
     product = next((p for p in rules["products"] if facts.get("matched_product")
@@ -240,6 +253,10 @@ def decide(facts, rules):
     fake = facts.get("fake_signals") or []
     if PRICE_ONLY.search(facts.get("_text", "")) and not qty and not state:
         return "Warm", "Only asked for the price. Ask quantity and city before calling."
+    code_fake = clear_fake_signs(facts.get("_text", ""))
+    if code_fake and not qty:
+        facts["fake_signals"] = list(dict.fromkeys(code_fake + fake))
+        return "Cold", f"Not serious: {code_fake[0]}."
     if intent == "not_serious" and fake:
         return "Cold", f"Not serious: {fake[0]}."
     if size_fit is False:
