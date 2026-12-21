@@ -163,6 +163,8 @@ Rules:
   not_serious = only asks price with no details, student/competitor/price collection, free samples only,
   refuses to answer, or contradictory answers.
   unclear = not enough information yet.
+- "timeline": always in short English (e.g. "within 2 weeks", "by next month"), even if the buyer wrote Hindi.
+- "personal_use": true if the buyer is buying for personal or household use, not a business.
 - List short signals you actually saw.
 
 BUYER ENQUIRY / CHAT:
@@ -170,7 +172,7 @@ BUYER ENQUIRY / CHAT:
 
 Reply ONLY with JSON:
 {{"buyer_name": null, "business_name": null, "matched_product": null, "quantity": null, "unit": null,
- "city": null, "state": null, "state_inferred": false, "timeline": null, "intent": "unclear",
+ "city": null, "state": null, "state_inferred": false, "timeline": null, "intent": "unclear", "personal_use": false,
  "serious_signals": [], "fake_signals": [], "contradictions": [], "language": "English|Hindi|Hinglish"}}
 """
     return ask_gemini(prompt, temperature=0.1)
@@ -216,6 +218,9 @@ def ground_facts(facts, buyer_text):
 # Step 2 (CODE): apply the seller's rules and decide
 # ---------------------------------------------------------------------------
 
+PRICE_ONLY = re.compile(r"^\W*((hi|hello|hey|sir|ji|bhai|dear)\W*){0,3}(price|rate|cost|kitne ka|kya rate|rate kya|कीमत|रेट|daam)\W*(\w+\W*){0,3}$", re.I)
+
+
 def decide(facts, rules):
     """Hot / Warm / Cold with a one-line reason. Unsure means Warm, never Cold."""
     product = next((p for p in rules["products"] if facts.get("matched_product")
@@ -233,8 +238,15 @@ def decide(facts, rules):
 
     intent = facts.get("intent")
     fake = facts.get("fake_signals") or []
+    if PRICE_ONLY.search(facts.get("_text", "")) and not qty and not state:
+        return "Warm", "Only asked for the price. Ask quantity and city before calling."
     if intent == "not_serious" and fake:
         return "Cold", f"Not serious: {fake[0]}."
+    if size_fit is False:
+        why = " for personal use" if facts.get("personal_use") else ""
+        return "Warm", f"Real buyer{why}, but ~Rs {value:,.0f} order is below your Rs {rules['min_order']:,.0f} minimum. Send a price list instead of calling."
+    if loc_fit is False and intent == "serious":
+        return "Warm", f"Serious, but {place} is outside your delivery states{guessed}. Decide if it's worth shipping."
     if facts.get("contradictions"):
         return "Warm", f"Check before calling: {facts['contradictions'][0]}."
     if intent != "serious":
@@ -254,7 +266,9 @@ def decide(facts, rules):
 
 def qualify(buyer_text, rules, source):
     facts = ground_facts(extract_facts(buyer_text, rules), buyer_text)
+    facts["_text"] = buyer_text.strip()
     verdict, reason = decide(facts, rules)
+    facts.pop("_text", None)
     return {"verdict": verdict, "reason": reason, "facts": facts, "text": buyer_text, "source": source,
             "time": datetime.now().strftime("%d %b, %I:%M %p"), "overruled": None}
 
@@ -331,6 +345,11 @@ def final(lead):
     return lead["overruled"] or lead["verdict"]
 
 
+def add_lead(lead):
+    """Checking the same enquiry again updates it instead of adding a copy."""
+    ss.leads = [x for x in ss.leads if x["text"].strip().lower() != lead["text"].strip().lower()] + [lead]
+
+
 def run(fn, *args):
     try:
         return fn(*args)
@@ -351,7 +370,7 @@ with tab_check:
         with st.spinner("Checking..."):
             lead = run(qualify, text.strip(), ss.rules, "Quick check")
         if lead:
-            ss.leads.append(lead)
+            add_lead(lead)
             st.success(f"{EMOJI[lead['verdict']]} **{lead['verdict']}** · {lead['reason']}")
             for n in lead["facts"].get("grounding_notes", []):
                 st.caption("🛡️ " + n)
@@ -360,7 +379,7 @@ with tab_check:
         for i, s in enumerate(SAMPLES):
             lead = run(qualify, s, ss.rules, "Sample")
             if lead:
-                ss.leads.append(lead)
+                add_lead(lead)
             bar.progress((i + 1) / len(SAMPLES))
         st.success("Done. Open the Lead list tab.")
 
@@ -388,7 +407,7 @@ with tab_chat:
             lead = run(qualify, buyer_only, ss.rules, "Buyer chat")
         if lead:
             lead["chat"] = list(ss.chat)
-            ss.leads.append(lead)
+            add_lead(lead)
             st.success(f"{EMOJI[lead['verdict']]} **{lead['verdict']}** · {lead['reason']}")
     if b2.button("Start a new chat"):
         ss.chat, ss.chat_done = [], False
